@@ -13,3 +13,9 @@
 # File kredensial sensitif
 src/secret/
 # Jika ingin mengabaikan seluruh foldernya, gunakan: src/secret/
+include/DeviceConfig.h
+.pio-core/
+
+test/*.exe
+test/__pycache__/
+.test-deps/
