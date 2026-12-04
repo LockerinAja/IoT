@@ -3,6 +3,16 @@
 #include <stddef.h>
 #include <string.h>
 namespace Protocol {
+// BE emits uppercase CommandType; retain exact lowercase legacy aliases.
+// Return the canonical internal spelling, or empty for unknown commands.
+inline const char* command(const char* value) {
+  if(!value) return "";
+  const char* upper[]={"UNLOCK","DEACTIVATE","ACTIVATE","MAINTENANCE_ON","MAINTENANCE_OFF","COOLER_OFF","RESET"};
+  const char* lower[]={"unlock","deactivate","activate","maintenance_on","maintenance_off","cooler_off","reset"};
+  for(size_t i=0;i<7;++i)
+    if(strcmp(value,upper[i])==0 || strcmp(value,lower[i])==0) return lower[i];
+  return "";
+}
 inline bool hex(const char* s, size_t n) {
   if(!s || strlen(s)!=n) return false;
   for(size_t i=0;i<n;++i) if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f'))) return false;

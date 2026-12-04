@@ -64,7 +64,17 @@ def run():
         send('ping', {'v': 1, 'pingId': ping, 'ts': ts(datetime.now(timezone.utc))})
         await_message('pong', 'pingId', ping)
         print('PASS ping/pong')
-        for kind, error, expired in [('not_supported', 'unsupported', False), ('unlock', 'expired', True)]:
+        # Maintenance acknowledgement exercises valid dispatch without unlocking.
+        for kind in ('MAINTENANCE_ON', 'maintenance_on', 'MAINTENANCE_OFF', 'maintenance_off'):
+            now = datetime.now(timezone.utc)
+            command = {'v': 1, 'commandId': str(uuid.uuid4()), 'boxId': box, 'type': kind,
+                       'issuedAt': ts(now), 'expiresAt': ts(now+timedelta(seconds=10))}
+            send('command', command)
+            result = await_message('command-result', 'commandId', command['commandId'])
+            assert result['ok'] is True and result['error'] is None, result
+            print('PASS command spelling', kind)
+        for kind, error, expired in [('NOT_SUPPORTED', 'unsupported', False),
+                                     ('UNLOCK', 'expired', True), ('unlock', 'expired', True)]:
             now = datetime.now(timezone.utc)
             command = {'v': 1, 'commandId': str(uuid.uuid4()), 'boxId': box, 'type': kind,
                        'issuedAt': ts(now-timedelta(seconds=30) if expired else now),

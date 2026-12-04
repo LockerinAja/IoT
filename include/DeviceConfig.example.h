@@ -14,5 +14,12 @@ static const char MQTT_ROOT_CA[] PROGMEM = R"PEM(
 REPLACE_WITH_BROKER_ROOT_CA
 -----END CERTIFICATE-----
 )PEM";
-// Simulation never drives GPIO. Keep enabled until a hardware adapter exists.
+// Default: simulation. Set SIMULATION_MODE=0 and HARDWARE_CONFIRMED=1 only after checking wiring.
 #define SIMULATION_MODE 1
+#define HARDWARE_CONFIRMED 0
+// Cooling remains disabled until all values below are chosen and calibrated.
+#define COOLING_CONFIGURED 0
+#define COOL_TARGET_C NAN
+#define COOL_HYSTERESIS_C NAN
+#define COOL_MIN_C NAN
+#define COOL_MAX_MS 0UL

@@ -1,186 +1,284 @@
-# ChillPod IoT
+# ChillPod IoT — NodeMCU ESP8266 v3
 
-Firmware ESP8266 ESP-12E untuk komunikasi dengan backend ChillPod. Implementasi mengacu pada `BE/MQTT.md` v1 dan model pesan backend yang tersedia. **Default adalah simulasi: tidak ada GPIO yang digerakkan dan tidak ada pembacaan sensor asli.** Jangan pasang sebagai pengendali pendingin/kunci produksi sebelum adapter hardware dan pengaman selesai.
+Firmware MQTT + hardware untuk satu box per lokasi, berdasarkan `BE/MQTT.md` v1 dan wiring yang diberikan pada 21 November 2026. Hanya file di folder IOT yang diubah. File Downloads tidak diubah.
 
-## Yang sudah tersedia
+## Firmware 0.4.0: RAM dan reset berulang — 3 Desember 2026
 
-- Wi-Fi tanpa loop tunggu tak berujung; mencoba ulang setiap 30 detik.
-- MQTT melalui TLS dengan root CA terverifikasi (tidak memakai `setInsecure`). Username/password dan client ID tetap `dev-{locId}`.
-- MQTT 3.1.1, sesi persisten, keepalive 30 detik, reconnect backoff 1–30 detik. Broker harus mengizinkan MQTT 3.1.1; BE menggunakan MQTT 5, tetapi topik/payload sama.
-- Sinkronisasi NTP sebelum koneksi MQTT/publish dan pemeriksaan waktu PIN/perintah.
-- Status online retained, LWT offline retained, heartbeat 5 detik, reading simulasi 5 detik.
-- Subscribe command/config/ping; pong langsung dari loop, command-result QoS 1.
-- Config retained disimpan LittleFS; revision lebih lama/sama diabaikan. Config lama dimuat sebelum Wi-Fi tersedia.
-- Validasi PIN SHA-256(salt bytes + PIN ASCII), 10 karakter `0-9A-D`, batas waktu validFrom inklusif / validTo eksklusif, dan pengikatan box.
-- PIN single-use yang sudah dipakai dicatat bersama event sebelum simulasi unlock. PIN asli tidak dicetak ke log.
-- Event disimpan dengan ID UUID, timestamp UTC, lalu dikirim FIFO. Maksimum 100; saat penuh event tertua dibuang. Event dihapus setelah publish QoS 1 berhasil; pengiriman ulang mungkin terjadi dan backend perlu deduplikasi.
-- Cache 32 hasil command terakhir disimpan di flash; command ID berulang mengirim hasil tersimpan tanpa menjalankan ulang.
-- Simulasi unlock 5 detik, activate/deactivate, cooler_off, reset, dan acknowledgement maintenance.
+Log terakhir menunjukkan `Unhandled C++ exception: OOM`, diikuti reboot saat handshake TLS. Artinya alokasi RAM gagal; koneksi Wi-Fi yang sudah berhasil tidak menjamin RAM cukup untuk TLS. Perubahan berikut menggantikan penjelasan lama tentang alokasi MQTT dan parking journal di bagian riwayat README.
 
-## Setup
+- Buffer MQTT 4096 byte inbound dan 896 byte outbound baru dibuat **sesudah** handshake TLS selesai. Buffer dibebaskan sebelum reconnect. Ini memisahkan kebutuhan buffer MQTT sekitar 5 KiB dari puncak alokasi handshake; bukan klaim heap bertambah 5 KiB sepanjang operasi.
+- Config dan journal yang sudah tersimpan dilepas dari RAM sementara sebelum handshake, lalu dibaca kembali sebelum aplikasi dilanjutkan. Tidak ada penghapusan/format LittleFS. Jika pemulihan gagal, akses dinonaktifkan dan output direset OFF. PIN terpakai, lockout dan antrean event tetap memakai file journal yang sama.
+- Teks log konstan disimpan di flash dengan `F`/`PSTR`. Callback MQTT memakai API advanced agar library tidak membuat salinan String topic/payload tambahan. Inbox dibatasi delapan pesan, maksimum payload 4096 byte per pesan dan total 4608 byte; kegagalan alokasi ditangani sebagai overflow/reconnect.
+- Serialisasi event tetap langsung dari journal ke buffer bersama 768 byte. Config hasil parsing dipindahkan, bukan disalin. JSON tetap menggunakan pool kecil agar tidak membutuhkan blok kontigu besar.
+- TLS session disimpan untuk peluang resumption pada reconnect bila broker mendukung. Validasi sertifikat CA tetap aktif; ukuran record receive TLS standar 16 KiB dipertahankan.
 
-1. Buka folder ini sebagai proyek PlatformIO. Target saat ini `esp12e`, **bukan ESP32**. Pastikan board final dengan tim.
-2. Salin `include/DeviceConfig.example.h` menjadi `include/DeviceConfig.h`.
-3. Isi SSID/password, host broker tanpa `ssl://`, port TLS (umumnya 8883), username/password MQTT, LOCATION_ID dan BOX_ID UUID yang **sudah terdaftar di database BE**. Username harus sesuai ACL broker; umumnya `dev-{LOCATION_ID}`.
-4. Ganti isi PEM `MQTT_ROOT_CA` dengan root CA yang benar untuk broker. Jam harus tersinkron agar sertifikat dapat diverifikasi. Jangan menonaktifkan verifikasi TLS untuk mengatasi error.
-5. Siapkan partisi LittleFS kosong saat provisioning pertama menggunakan PlatformIO Upload Filesystem Image. Format hanya untuk perangkat baru; format ulang menghapus PIN consumed, config, dan cache. Firmware tidak memformat otomatis saat mount gagal.
-6. Build/upload/monitor:
+Sebelum handshake, guard mensyaratkan heap >=32000 byte dan blok bebas terbesar >=20000 byte. Sesudah TLS, pembuatan MQTT mensyaratkan heap >=10000 dan blok >=6000. Bila kurang, firmware mencetak `[TLS] deferred: insufficient RAM` atau `[MQTT] deferred`, membersihkan koneksi dan mencoba lagi dengan jeda sampai 30 detik. Kontrol lokal tetap berjalan antara percobaan. Guard adalah batas konservatif untuk menghindari kondisi crash yang terlihat, bukan jaminan semua pola alokasi/config dapat ditampung. Bila deferred terus muncul, kirim nilai heap/largestBlock; jangan menghapus journal untuk memaksa koneksi.
+
+Handshake bersifat sinkron: polling aplikasi dijeda selama proses koneksi. Timer solenoid dan tes pendingin tetap terpisah. Antrean dan config besar masih dapat menghabiskan RAM steady-state; kapasitas file bukan jaminan seluruh isinya muat bersamaan dengan TLS. Angka RAM dari PlatformIO hanya RAM statis, tidak mencakup seluruh alokasi saat berjalan.
+
+Validasi: build penuh environment `nodemcuv2`, pemeriksaan kompilasi source tiga mode, serta tes host guard RAM, serialisasi/pemulihan journal dan termostat. Tes guard menolak dua snapshot heap pada crash pengguna dan kasus fragmentasi. Tes host tidak membuktikan handshake broker atau kestabilan catu daya pada perangkat nyata.
+
+Cara mencoba: tutup Serial Monitor, jalankan PlatformIO **Upload** (otomatis build jika source berubah), lalu buka Monitor 115200. Jangan pilih Upload Filesystem/Erase Flash. Pastikan boot menunjukkan `RAM profile=staged TLS; firmware=0.4.0`, lalu pantau beberapa menit. Hasil yang dicari adalah login/subscriptions OK, config YES, publish berhasil dan tidak ada boot berulang. Kirim log mulai `[TLS]` sampai `[STATUS]` jika deferred, gagal koneksi atau reboot. Perbaikan ini belum di-upload maupun diuji fisik dari sesi pengerjaan ini. Jika yang berkedip hanya relay sementara log tidak reboot, perlu log `[COOL]` untuk membedakannya dari reset MCU.
+
+## Mode operasi
+
+Default **SIMULATION_MODE=1**, HARDWARE_CONFIRMED=0. Tidak ada output relay/LED/I2C hardware yang diaktifkan. Tes Serial tersedia. Untuk perangkat sesuai wiring, salin `include/DeviceConfig.example.h` menjadi `include/DeviceConfig.h`, isi konfigurasi jaringan, lalu set:
+
+```cpp
+#define SIMULATION_MODE 0
+#define HARDWARE_CONFIRMED 1
+```
+
+Jangan mendefinisikan macro dua kali: edit nilai yang ada. Konfigurasi lokal diabaikan Git. Hardware mode mengaktifkan sensor, LCD, keypad, LED, dan solenoid. Pendingin tetap OFF selama COOLING_CONFIGURED=0. Firmware belum diuji di board fisik; tidak ada upload otomatis dalam pekerjaan ini.
+
+## Wiring yang diterapkan
+
+| Komponen | NodeMCU / GPIO | Perilaku |
+|---|---|---|
+| I2C SDA / SCL | D2 / 4, D1 / 5 | Keypad + LCD, 100 kHz |
+| Keypad PCF8574 | 0x20 | R1–R4 P0–P3, C1–C4 P4–P7 |
+| LCD 16x2 | 0x27 | Tampilan suhu, jaringan, pintu/isi, PIN terlihat |
+| DHT22 | D6 / 12 | Interval 2,5 detik, gagal baca → null di MQTT |
+| HC-SR04 Trig / Echo | D8 / 15, D5 / 14 | Echo melalui pembagi tegangan sesuai wiring |
+| Reed switch | A0 | Tertutup <300, terbuka >700, debounce 50 ms |
+| Solenoid relay IN3 | D7 / 13 | Aktif LOW, unlock 5 detik |
+| Peltier IN1 + fan IN2 + LED kuning | D0 / 16 | Satu output aktif LOW; tidak bisa dikontrol terpisah |
+| LED merah / hijau | D4 / 2, D3 / 0 | Aktif LOW; isi / siap dipakai dan kosong |
+
+`HardwareConfig.h` menyimpan mapping tetap untuk rangkaian ini. `SensorConfig.h` mendukung override lokal untuk sensor. Simulasi menonaktifkan sensor default; override manual dapat mengaktifkan sensor tertentu. Semua nomor pin konfigurasi berupa GPIO, bukan angka label D. Semua GPIO telah digunakan; tidak ada fan feedback atau sensor posisi baut kunci.
+
+Ikuti hasil wiring untuk pemisahan USB/VIN: cabut jumper VIN dari buck sebelum menghubungkan USB. Saat selesai, cabut USB lalu pasang VIN. Relay output dipasang HIGH sebelum OUTPUT, tetapi firmware tidak menjamin kondisi relay selama reset/boot sebelum setup berjalan. Periksa perilaku boot tanpa beban terlebih dulu. Fan/Peltier berbagi sinyal; software tidak mendeteksi fan macet. Petunjuk ini bukan validasi ulang keselamatan seluruh rangkaian AC/PSU dalam file referensi.
+
+## Keypad, LCD, dan kunci
+
+Keymap `123A456B789C*0#D`. Semua digit dan A–D merupakan karakter PIN. `*` menghapus satu karakter terakhir, `#` mengirim PIN. Maksimum 10 karakter, input hilang setelah 30 detik tanpa tombol. Tahan tombol hanya dihitung sekali sampai dilepas; kombinasi beberapa tombol ditolak. PIN ditampilkan sebagai teks di LCD untuk demo, tetapi tidak dicetak ke log firmware Serial. Shortcut A/B/C untuk membuka relay dari program tes tidak tersedia.
+
+PIN diterima hanya jika waktu tersinkron, box enabled, penyimpanan sehat, boxId cocok, rentang waktu valid, dan hash SHA-256(salt bytes || PIN ASCII) cocok. PIN single-use dicatat sebelum membuka. Solenoid dimatikan otomatis setelah 5 detik sesuai kontrak BE, bukan 3 detik seperti program tes lama. Timer Ticker mematikan GPIO meskipun loop sedang menunggu jaringan; ini tetap memerlukan uji timing/reset nyata. Status locked adalah status output yang diperintahkan, bukan bukti posisi mekanis baut.
+
+LCD menampilkan status jaringan, suhu, pintu, barang, dan pendingin. Saat belum siap tampil WAIT TIME/CONFIG; saat disabled tampil DISABLED. Keypad/LCD diperiksa saat boot; jika tidak terdeteksi, firmware tetap berjalan dan melaporkan ke Serial. Untuk perangkat yang dipasang ulang setelah boot, restart perangkat. LED hijau hanya indikasi lokal, tidak menjamin tidak ada booking lain di masa depan.
+
+## Sensor dan kejadian
+
+Ultrasonik memakai histeresis default masuk <=15 cm, keluar >=18 cm, tiga pembacaan stabil dengan interval 250 ms; timeout 25 ms. Ini berbeda dari median lima pada program tes. Kalibrasikan terhadap jarak box kosong. Echo gagal tidak dianggap barang diambil; state terakhir dipertahankan. Pendinginan berhenti bila pembacaan barang tidak segar selama 2 detik. Pembacaan pintu/isi yang valid pertama dapat menghasilkan event perubahan dari state awal. Jangan gunakan lokasi produksi saat uji awal.
+
+Suhu gagal dibaca menjadi NAN lalu null dalam reading; tidak mempertahankan suhu lama seolah masih segar. Hardware reading dikirim setelah kedua status pintu/isi pernah valid. Status heartbeat tetap setiap 5 detik meski sensor belum siap, sehingga online tidak berarti semua sensor sehat.
+
+## Konfigurasi pendinginan
+
+Pendingin **tidak menyala** sebelum parameter berikut diisi dalam DeviceConfig.h:
+
+```cpp
+#define COOLING_CONFIGURED 1
+#define COOL_TARGET_C /* suhu target dalam Celsius */
+#define COOL_HYSTERESIS_C /* selisih ON positif */
+#define COOL_MIN_C /* batas minimum, lebih rendah dari target */
+#define COOL_MAX_MS /* batas satu siklus menyala dalam milidetik, >0 */
+```
+
+Blok ini skema, bukan kode siap copy sebelum mengganti komentar dengan angka. Tidak ada target suhu tebakan. Angka 16 menit dalam file tes adalah durasi tes; tidak otomatis dijadikan batas produksi.
+
+Syarat ON: izin cooling BE, ada barang dengan sensor segar, pintu tertutup, waktu valid, storage sehat, dan suhu valid. ON saat suhu >=target+histeresis; OFF saat <=target. Fan ikut Peltier. Batas minimum atau batas durasi kontinu memicu cutoff lokal yang terkunci sampai reboot; config/reset MQTT tidak menghapus latch. Timer cadangan mematikan output saat durasi tercapai. DHT gagal, pintu terbuka, izin dicabut, atau sensor barang tidak segar mematikan pendingin. Timer durasi dihitung per siklus ON, bukan akumulasi booking.
+
+Event thermal_cutoff/keypad_lockout belum diterima enum BE, jadi tidak dipublish. Lockout PIN lokal tersedia (lihat bagian berikut). Belum ada RTC: cold boot tanpa NTP tidak menerima PIN. Config cooling yang disimpan tidak membawa waktu akhir booking; saat offline perangkat tidak mengetahui expiry booking secara mandiri. Batas lokal tetap berlaku, tetapi perbaikan kontrak BE diperlukan untuk menjamin penghentian tepat pada akhir booking saat offline.
+
+## Setup, build, upload
+
+1. Buka folder IOT di PlatformIO. Board sekarang `nodemcuv2`, platform espressif8266 4.2.1.
+2. Isi DeviceConfig.h: Wi-Fi, host broker tanpa ssl://, port 8883, username/password perangkat, LOCATION_ID dan BOX_ID UUID dari database BE, PEM root CA broker yang valid. Tidak memakai setInsecure.
+3. Saat provisioning perangkat baru, siapkan LittleFS lewat Upload Filesystem Image (buat folder data kosong bila diperlukan). Firmware tidak format otomatis; jangan format perangkat yang sudah memiliki consumed PIN/journal.
+4. Build dahulu. Aktifkan hardware mode hanya setelah wiring diperiksa. Pendingin tetap disabled sampai parameter diisi.
 
 ```powershell
-pio run -e esp12e
-pio run -e esp12e -t upload
+$env:PLATFORMIO_CORE_DIR="$PWD/.pio-core"
+pio run -e nodemcuv2
+pio run -e nodemcuv2 -t upload
 pio device monitor -b 115200
 ```
 
-Jika ingin seluruh cache build tetap dalam folder IoT:
+Serial firmware ini **115200**, berbeda dari program tes referensi 9600. Jangan gunakan perintah environment esp12e dari dokumentasi lama.
 
-```powershell
-$env:PLATFORMIO_CORE_DIR = "$PWD/.pio-core"
-pio run -e esp12e
-```
+## MQTT dan BE
 
-Tanpa DeviceConfig.h, contoh kosong dipakai agar source tetap dapat dikompilasi, tetapi perangkat tidak akan tersambung. File lokal DeviceConfig.h diabaikan Git. Kredensial broker/Wi-Fi tidak diperlukan dalam README atau chat.
-
-## Topik
-
-Semua topik memiliki prefix `locker/{LOCATION_ID}/`. Semua payload JSON memiliki `v: 1`; waktu UTC ISO 8601. QoS/retained:
+Prefix `locker/{LOCATION_ID}/`, payload v=1, timestamp UTC Z. MQTT 3.1.1 dengan sesi persisten, keepalive 30 detik, TLS terverifikasi dan backoff 1–30 detik. Broker harus mendukung MQTT 3.1.1 walau BE memakai MQTT 5.
 
 | Suffix | Arah perangkat | QoS | Retained |
 |---|---|---|---|
 | status | publish | 1 | ya |
 | box/{BOX_ID}/reading | publish | 0 | tidak |
 | box/{BOX_ID}/event | publish | 1 | tidak |
-| command-result | publish | 1 | tidak |
-| pong | publish | 1 | tidak |
-| command | subscribe | 1 | tidak |
+| command-result / pong | publish | 1 | tidak |
+| command / ping | subscribe | 1 | tidak |
 | config | subscribe | 1 | ya |
-| ping | subscribe | 1 | tidak |
 
-Reading simulasi mengirim suhu/kelembapan `null`; boolean merupakan state simulasi. Jangan pakai database/lokasi produksi untuk tes karena BE dapat mengubah status booking berdasarkan event tersebut.
+Heartbeat 5 detik (lebih sering dari kontrak 60 detik untuk menghindari offline 15 detik saat reading belum siap), reading 5 detik. Hanya tersambung MQTT setelah jam valid. Client ID dev-{locId}; satu board/box per lokasi dalam implementasi ini.
 
-## Uji integrasi manual
+Command menerima pasangan persis uppercase BE dan lowercase lama: UNLOCK/unlock, ACTIVATE/activate, DEACTIVATE/deactivate, MAINTENANCE_ON/maintenance_on, MAINTENANCE_OFF/maintenance_off, COOLER_OFF/cooler_off, RESET/reset. Bentuk lain unsupported. Type PIN/event tetap lowercase. Command expired ditolak; cache 32 command mencegah unlock diulang. Activate/deactivate dibandingkan issuedAt dengan generatedAt config (presisi detik, timestamp sama mengikuti pesan terakhir).
 
-Gunakan MQTT Explorer atau client broker dengan izin backend untuk publish ke perangkat; jangan ubah ACL perangkat menjadi wildcard.
+Maintenance acknowledgement saja. COOLER_OFF langsung mematikan output serta menyimpan suppression. RESET mematikan output kunci/pendingin dan mempertahankan pengamatan sensor fisik; pendingin disuppress. Reset API partner BE sendiri masih hanya force-complete booking, tidak mengirim reset MQTT.
 
-1. Pastikan status retained online, fw `0.1.0-sim`, boxCount 1 muncul setelah NTP/TLS berhasil.
-2. Publish QoS 1 ke `ping`: `{"v":1,"pingId":"11111111-1111-4111-8111-111111111111","ts":"2026-11-02T00:00:00Z"}`. Perangkat harus mengirim pong dengan pingId sama.
-3. Kirim config dari backend berisi BOX_ID, flag enabled dan daftar PIN. Periksa `/config.json` tersimpan dengan menguji reboot dan akses PIN saat Wi-Fi putus setelah waktu pernah tersinkron pada boot tersebut.
-4. Kirim command dengan commandId UUID baru, BOX_ID benar, type `unlock`, issuedAt waktu sekarang, expiresAt 10 detik setelahnya. Harus mendapat `ok:true` dan reading locked=false sementara, kembali true setelah sekitar 5 detik. Kirim ID sama: hasil sama, unlock tidak diulang.
-5. Ulangi dengan expiresAt lampau, UUID box lain, dan type tidak didukung. Error masing-masing `expired`, `unknown_box`, `unsupported`. Versi selain 1/JSON rusak diabaikan.
-6. Masukkan perintah Serial (akhiri newline):
+## Storage dan batasan
 
-```text
-pin 01234567AB
-door open
-object on
-door close
-door open
-object off
-door close
-```
+Config /config.json; event, consumed PIN, cache command dan suppression /journal.json. Penulisan file temp lalu rename; ukuran JSON <=12 KiB, MQTT receive 4096 dan transmit 1024 byte. Maksimum 100 event dapat tercapai lebih dahulu oleh batas byte/RAM ESP8266. Simpan gagal menolak aksi; uji heap/TLS di board diperlukan. Inbox delapan slot, overflow memicu reconnect namun tidak menjamin replay pesan yang sudah diakui MQTT.
 
-PIN contoh hanya diterima bila hash/config/waktu cocok. Untuk test vector, salt `00112233445566778899aabbccddeeff` dan PIN `01234567AB` harus menghasilkan `2b3543da626c52601983489d382c0d4c2490312802a20101a2b01459d663732b`.
+Event queued saat offline dikirim FIFO, bisa duplikat. Backend perlu deduplikasi. Cache mencatat hardware_fault konservatif sebelum aksi, diganti hasil aktual setelahnya. Reboot di antara dua simpan bisa memberi kegagalan konservatif walau aksi sudah terjadi. Tidak ada jaminan exactly-once antara flash dan relay. Hasil terlambat bisa diabaikan BE setelah timeout 10 detik. State sensor dan unlock tidak dipulihkan dari RAM setelah reboot; relay mulai OFF. Tidak ada enkripsi flash atau OTA.
 
-7. PIN delivery singleUse harus ditolak setelah dipakai, termasuk setelah reboot/config ulang yang masih memuat pinId tersebut.
-8. Putus jaringan, buat beberapa event Serial, sambungkan kembali: event dikirim berurutan dengan queued=true. Matikan daya tanpa disconnect: broker mengirim LWT setelah koneksi dianggap hilang.
-
-## Penyimpanan dan batasan yang wajib dipahami
-
-- `/config.json`: konfigurasi terakhir. `/journal.json`: event, consumed PIN, dan hasil command. Penulisan memakai file `.tmp` lalu rename. Tidak ada jaminan transaksi exactly-once antara flash dan aktuator; sebelum aksi cache menyimpan hasil konservatif hardware_fault; sesudah aksi selesai baru diganti hasil aktual. Mati daya di antaranya dapat menghasilkan kegagalan konservatif meski aksi sempat terjadi, tetapi tidak mengulang unlock otomatis.
-- Event masuk antrean durable terlebih dahulu; queued merekam apakah MQTT terputus saat event dibuat.
-- ESP8266 memiliki RAM terbatas. Buffer penerimaan MQTT 8192 byte, pengiriman 1024 byte; config harus berada di bawah batas paket ini. Antrean 100 event adalah batas jumlah, bukan jaminan muat RAM saat TLS aktif. Uji beban diperlukan; config/journal besar belum cocok untuk produksi. Firmware menolak file tersimpan di atas 12 KiB saat boot.
-- Hanya satu box per board. Lokasi dengan beberapa board memerlukan koordinasi client ID/ACL karena kontrak saat ini menganggap satu perangkat per lokasi.
-- Inbox delapan slot: pesan tambahan dalam callback saat slot penuh dibuang dengan log. Belum menjamin pemrosesan semua command pada burst; uji satu per satu. Backend harus menangani timeout. QoS 1 menjamin pengantaran MQTT, bukan sukses aksi aplikasi.
-- Belum ada sensor, keypad/LCD, relay, kunci, batas suhu, timer thermal cutoff, atau lockout percobaan PIN. Saat SIMULATION_MODE=0 command hardware ditolak `hardware_fault`; reading dummy tidak dipublish. Ini bukan mode hardware siap pakai.
-- Activate/deactivate memakai issuedAt dibanding generatedAt config (presisi detik, saat sama pesan terakhir berlaku). Nilai enabled dan timestamp command disimpan di journal; cooler_off disimpan setelah command. Sensor/unlock kembali awal setelah reboot.
-- Waktu offline hanya valid setelah NTP berhasil pada boot tersebut. Setelah cold boot tanpa jaringan, PIN tidak diterima sampai waktu tersinkron (belum ada RTC).
-- Maintenance hanya acknowledgement. Reset mereset state simulasi, tidak menghapus PIN/config. Tidak ada event thermal_cutoff/keypad_lockout karena backend saat ini juga belum mengenalinya.
-- Reconnect Wi-Fi dijadwalkan tanpa busy wait, tetapi TLS/connect/publish QoS1 bersifat sinkron dan dapat menahan loop selama timeout jaringan. Perlu adapter hardware dengan pengaman independen sebelum mengendalikan aktuator fisik.
-- Kredensial/config tidak dienkripsi di flash. Jangan menganggap firmware ini melindungi terhadap akses fisik perangkat.
-
-## Struktur source
-
-- `src/main.cpp`: transport MQTT, waktu, penyimpanan, PIN, routing command, dan simulasi.
-- `src/wifiConnection/WifiManager.*`: koneksi/retry Wi-Fi.
-- `include/DeviceConfig.example.h`: template konfigurasi lokal.
-- `platformio.ini`: board/framework dan versi dependency.
-
-## Yang masih dibutuhkan dari pemilik hardware
-
-Board final, jumlah box, daftar komponen, mapping GPIO, polaritas relay/kunci, karakteristik sensor, target/batas suhu, maksimum durasi pendingin, dan aturan lockout. Kredensial/CA broker serta UUID diperlukan untuk uji broker nyata. Backend tidak diubah oleh pekerjaan ini.
-
-## Status verifikasi
-
-Source ditinjau terhadap model pesan BE. Percobaan build gagal sebelum kompilasi karena PlatformIO tidak dapat mengunduh platform espressif8266 (HTTPClientError). Jadi keberhasilan kompilasi belum terverifikasi; uji broker, reboot fisik, dan aktuator belum dilakukan. Jangan menganggap checklist manual di atas sudah lulus.
-
-## Sensor yang sekarang bisa dikonfigurasi
-
-Adapter `include/Sensors.h` menambahkan DHT22 (interval 2,5 detik), magnetic switch (debounce 50 ms, INPUT_PULLUP), dan HC-SR04 (interval 250 ms, timeout echo 25 ms, tiga pembacaan stabil). Semua pin default -1: tidak aktif sampai wiring disepakati. Tambahkan definisi berikut di DeviceConfig.h dengan **nomor GPIO**, bukan angka label D pada board:
-
-```cpp
-#define DHT_GPIO -1
-#define DOOR_GPIO -1
-#define DOOR_OPEN_LEVEL HIGH
-#define SONAR_TRIG_GPIO -1
-#define SONAR_ECHO_GPIO -1
-#define OBJECT_ENTER_CM 10.0f
-#define OBJECT_EXIT_CM 13.0f
-```
-
-Jarak 10/13 cm hanya default awal, wajib dikalibrasi terhadap ukuran box dan posisi barang; exit harus lebih besar dari enter. Echo hilang tidak dianggap barang hilang. Timeout mempertahankan state terakhir. Nilai DHT gagal dibaca dikirim null. Tidak ada pengukuran yang dikarang untuk suhu. Magnetic switch terhubung sesuai polaritas konfigurasi; konfirmasi sambungan sebelum mengaktifkan input pullup. Pastikan level ECHO HC-SR04 sudah sesuai input ESP8266 sebelum menyambungkannya.
-
-Sensor yang diaktifkan menggantikan state simulasi terkait. Telemetri lengkap masih hanya dikirim dalam SIMULATION_MODE=1 sebab status lock/cooler masih simulasi. Mode ini boleh mengirim suhu asli bersama boolean simulasi: gunakan lokasi pengujian. Sensor polling tetap berjalan offline. Peristiwa sebelum sinkron waktu tidak dikirim. Pembacaan pertama berupa status awal, bukan bukti bahwa transaksi fisik baru terjadi.
-
-Belum ada driver LCD/keypad/PCF8574 karena topologi, alamat I2C dan mapping pin belum diketahui. Relay, fan, solenoid, dan Peltier tetap tidak digerakkan. Daftar komponen belum menentukan pin atau polaritas output. Adapter sensor ini belum terverifikasi melalui kompilasi maupun hardware; hambatan unduhan PlatformIO masih berlaku.
-
-## Pembaruan integrasi BE — 3 November 2026
-
-Kontrak yang sekarang dibaca adalah `BE/MQTT.md`. Versi payload tetap 1. BE sekarang memproses command-result (timeout 10 detik), ping/pong, sampel sensor, perubahan config pada awal/akhir booking, dan stream frontend. IoT tidak perlu memanggil REST atau SSE: cukup MQTT.
-
-Perubahan firmware:
-
-- Status heartbeat dipercepat menjadi 5 detik, termasuk SIMULATION_MODE=0. Ini sengaja lebih sering dari interval 60 detik dalam dokumen kontrak untuk menghindari offline 15 detik ketika reading fisik belum tersedia. Reading simulasi tetap 5 detik. Mode tanpa adapter aktuator tidak mengirim reading boolean palsu.
-- Parser UTC sekarang menolak tanggal mustahil, zona selain Z, dan pecahan detik rusak. Config memvalidasi UUID, tipe flag, rentang PIN, salt/hash hex, dan single-use delivery sebelum disimpan.
-- Config enabled dan command activate/deactivate dibandingkan berdasarkan generatedAt/issuedAt, bukan semata urutan kedatangan. Timestamp yang sama memakai pesan terakhir; kontrak belum memberi total ordering lintas jenis pesan dengan presisi lebih tinggi.
-- Cache command dicatat konservatif sebelum aksi, lalu hasil aktual disimpan setelah aksi. Hasil yang belum diakui broker dicoba ulang, termasuk setelah reboot. Metadata internal delivered tidak masuk payload MQTT. Backend bisa sudah menandai timeout dan mengabaikan hasil terlambat.
-- Overflow inbox memicu disconnect/reconnect di loop. Ini mendeteksi hilangnya pesan, **bukan** jaminan broker mengirim ulang pesan yang sudah PUBACK; gunakan timeout BE dan command ID baru untuk tindakan yang memang masih diperlukan.
-- File JSON disimpan hanya bila serialize lengkap dan rename berhasil. Ukuran dokumen dibatasi 12 KiB; kegagalan simpan menonaktifkan akses PIN dan pemrosesan aksi sampai reboot/perbaikan penyimpanan. Kapasitas maksimum 100 event tetap berlaku, tetapi batas byte bisa tercapai lebih dahulu dan memerlukan pemulihan operator. Masih perlu pengujian heap/TLS pada perangkat nyata.
-- Operasi filesystem dalam kode ini bukan transaksi exactly-once dengan hardware. Jangan menganggap command-result sukses sebagai bukti sensor bahwa kunci fisik terbuka.
-
-### Pengujian lokal tanpa board
-
-Dari folder IoT, jika g++ tersedia:
+## Verifikasi
 
 ```powershell
 g++ -std=c++11 -Wall -Wextra -Werror -I include test/protocol_test.cpp -o test/protocol_test.exe
 ./test/protocol_test.exe
+g++ -std=c++11 -Wall -Wextra -Werror -I include test/cooling_test.cpp -o test/cooling_test.exe
+./test/cooling_test.exe
 python test/test_pin_vector.py
 ```
 
-Tes C++ menjalankan parser dan pembanding timestamp yang juga dipakai firmware. Test vector Python memeriksa contoh hash kontrak secara independen; itu bukan bukti fungsi SHA di firmware sudah dieksekusi. Keduanya lulus pada pengerjaan ini.
+Tes protocol/time/command, kebijakan termostat (histeresis, sensor gagal, cutoff, timer wrap), dan test vector hash independen lulus. Tes tersebut tidak menggantikan kompilasi firmware atau pengujian fisik.
 
-### Smoke test broker (belum dijalankan)
+Smoke broker opsional untuk **mode simulasi**: install `test/requirements.txt` ke `.test-deps`, set PYTHONPATH dan env MQTT_HOST, MQTT_PORT, MQTT_USERNAME, MQTT_PASSWORD, LOCATION_ID, BOX_ID, opsional MQTT_CA_FILE. Jalankan `python test/broker_smoke.py --run-simulation`. Menguji ping/pong, spelling maintenance, expired, unsupported, duplikasi. Butuh akun test dengan ACL sesuai; jangan gunakan lokasi produksi. Script menolak fw yang tidak mengiklankan sim.
 
-Script `test/broker_smoke.py` memeriksa status online, ping/pong, command expired, unsupported, dan konsistensi hasil command duplikat. Tidak menguji booking REST atau aksi relay. Pakai lokasi khusus pengujian dan firmware simulasi; client test membutuhkan izin publish command/ping dan subscribe status/pong/command-result. Jangan pakai akun perangkat yang ACL-nya lebih sempit.
+Urutan tes perangkat: relay tanpa beban → I2C/keypad/LCD → sensor/pintu/barang → config/PIN dan unlock terotorisasi → perintah BE → offline/reboot → pendingin setelah parameter diputuskan. Cocokkan event dan reading di BE. Belum ada tes hardware/broker nyata yang dijalankan oleh pengerjaan ini.
 
-Install dependensi hanya di folder proyek:
+Percobaan build terbaru untuk nodemcuv2 berhenti sebelum kompilasi: PlatformIO gagal mengunduh espressif8266 dengan HTTPClientError. Kompilasi penuh kedua mode dan tes board masih perlu dilakukan pada lingkungan yang bisa mengunduh dependency. API timer merujuk sumber ESP8266 Arduino: https://github.com/esp8266/Arduino/blob/3.1.2/libraries/Ticker/src/Ticker.h.
+
+## Lockout keypad dan pesan akses — 30 November 2026
+
+Lima pengiriman PIN salah berturut-turut mengunci input lokal selama **180 detik (3 menit)**. Ini nilai awal yang konkret untuk syarat spesifikasi "beberapa menit"; nilai kebijakan ada di `include/PinGuard.h`. Selama terkunci, input dibersihkan, tombol tidak menambah PIN, dan LCD menampilkan KEYPAD LOCKED / Retry in ...s. Percobaan selama lockout tidak memperpanjang deadline. Setelah habis, penghitung kembali nol. PIN benar sebelum batas lima juga mengembalikan penghitung ke nol.
+
+Yang dihitung: input nonkosong yang dikonfirmasi # tetapi panjang/karakternya salah atau tidak cocok dengan PIN aktif box ini (termasuk PIN kedaluwarsa, sudah dipakai atau milik box lain). Menekan # pada input kosong tidak dihitung; * hanya menghapus. Saat disabled, storage gagal, config belum tersedia, atau waktu belum valid, input ditolak tanpa menghitung kegagalan autentikasi. Remote UNLOCK dari aplikasi tidak terkena lockout keypad dan tidak menghapus penghitung atau deadline.
+
+Jumlah kegagalan dan waktu UTC akhir lockout disimpan sebagai `keypad.failures` dan `keypad.until` di journal. Deadline dipulihkan setelah reboot; jangan format LittleFS untuk mengatasi lockout. Setelah cold boot, tunggu NTP sebelum akses lokal tersedia. File journal lama tanpa field keypad tetap didukung, tetapi field keypad baru yang rusak menonaktifkan akses sampai penyimpanan diperbaiki. Tidak ada jaminan bertahan jika flash dihapus manual. Write flash dilakukan per pengiriman PIN salah; saat write gagal, akses ditolak. Unlock tidak dijalankan sampai event PIN dan reset penghitung tersimpan.
+
+LCD memberi ACCESS GRANTED atau ACCESS DENIED selama 3 detik. Status STORAGE ERROR, DISABLED, dan WAIT TIME/CONFIG dipakai bila permintaan tidak dapat diproses. Mengetik lagi mengganti feedback dengan input terlihat. Lockout diprioritaskan di atas feedback/input dan mematikan indikator hijau. Serial mencetak pesan hasil yang sama tanpa PIN. Reset MQTT, config ulang, atau perintah remote tidak menghapus lockout.
+
+Event keypad_lockout belum dipublish karena backend belum mengenalinya; enforcement bekerja lokal, termasuk ketika MQTT putus tetapi jam masih valid. Tidak ada perubahan kontrak atau source BE.
+
+### Tes tanpa perangkat
 
 ```powershell
-python -m pip install --target .test-deps -r test/requirements.txt
-$env:PYTHONPATH="$PWD/.test-deps"
-# Isi environment lokal: MQTT_HOST, MQTT_PORT, MQTT_USERNAME, MQTT_PASSWORD,
-# LOCATION_ID, BOX_ID. Opsional MQTT_CA_FILE untuk CA privat.
-python test/broker_smoke.py --run-simulation
+g++ -std=c++11 -Wall -Wextra -Werror -I include test/pin_guard_test.cpp -o test/pin_guard_test.exe
+./test/pin_guard_test.exe
 ```
 
-Jangan commit environment/kredensial. TLS client test memverifikasi sertifikat. Script tidak berjalan tanpa opsi eksplisit tersebut dan menolak firmware yang tidak mengiklankan mode simulasi.
+Tes policy meliputi percobaan 1–5, deadline persis habis, percobaan saat terkunci, reset oleh sukses, pemulihan hitungan/deadline setelah reboot, jam belum diketahui/mundur, dan data tersimpan tidak valid. Lulus pada pengerjaan ini.
 
-### Uji end-to-end berikutnya dengan tim BE
+`python test/compile_modes.py` memakai compiler dan include path dari hasil PlatformIO sebelumnya (`.pio/build/nodemcuv2/idedata.json`) untuk mengompilasi source firmware aktual dalam mode simulasi dan hardware. File sementara hanya di `.pio/compile-check`; DeviceConfig.h tidak diubah. Kedua mode berhasil dikompilasi setelah pembaruan ini. Pemeriksaan ini **tidak melakukan linking, upload, atau menguji LCD/relay fisik**. Tetap jalankan Build PlatformIO sebelum Upload. Full build yang dilaporkan pengguna sebelumnya dilakukan sebelum perubahan lockout ini.
 
-1. Buat booking dari API BE untuk lokasi/box test; pastikan config retained membawa PIN dan flag yang sesuai.
-2. Masukkan PIN dari Serial, lalu simulasi pintu/barang berurutan. Cocokkan status booking dan stream frontend.
-3. Gunakan API unlock/cooler-off, cocokkan command-result dan perubahan config. Jangan simpulkan keberhasilan aktuator dari mode simulasi.
-4. Putus jaringan, buat event setelah jam tersinkron, sambungkan kembali, lalu cocokkan event replay dan deduplikasi.
-5. Uji reboot di tengah command, config rusak, antrean penuh, dan reconnect berulang pada perangkat sebelum mengaktifkan hardware.
+### Uji integrasi nanti
 
-Reset API partner BE saat ini menyelesaikan booking di backend, tidak mengirim command reset ke perangkat. Firmware tetap mengenali reset MQTT bila dikirim manual. Event thermal_cutoff/keypad_lockout belum didukung enum BE; tidak ada perubahan BE yang dilakukan di sini.
+Setelah waktu, storage, dan config valid serta box enabled, masukkan lima PIN nonkosong yang pasti salah melalui keypad dan # (atau Serial `pin ...` pada simulasi). Empat pertama ACCESS DENIED, yang kelima KEYPAD LOCKED. Coba PIN valid saat terkunci: kunci tidak boleh terbuka. Reboot: deadline masih berlaku setelah NTP. Tunggu 3 menit: PIN valid kembali dapat membuka kunci dan menampilkan ACCESS GRANTED. Pada percobaan terpisah, uji empat PIN salah lalu satu benar, pastikan hitungan kembali nol. Uji remote unlock selama lockout: remote boleh membuka, tetapi keypad tetap terkunci. Jangan memakai PIN pelanggan nyata untuk latihan dan jangan menghapus journal berisi PIN single-use produksi.
+
+## Shortcut reset lockout untuk demo
+
+Saat KEYPAD LOCKED, tekan lalu lepas `#` sebanyak **tiga kali**, dengan jeda antartekanan maksimal 2 detik. Menahan # tidak dihitung tiga kali. Tombol lain memutus urutan. Firmware mereset `keypad.failures` dan `keypad.until` ke nol, menyimpannya di journal, lalu menampilkan LOCKOUT CLEARED. Jika penyimpanan gagal, akses tetap ditolak dengan STORAGE ERROR. Shortcut tidak membuka solenoid; pengguna tetap perlu PIN valid. Syarat config, waktu, dan enabled tidak dilewati.
+
+Shortcut ini sengaja aktif untuk demo (`DEMO_LOCKOUT_RESET=1` di HardwareConfig.h), bukan autentikasi admin: siapa pun yang tahu urutannya dapat menghapus lockout. Untuk menonaktifkannya, tambahkan `#define DEMO_LOCKOUT_RESET 0` di DeviceConfig.h. Durasi lockout normal tetap **3 menit**, bukan 5 menit; shortcut mengakhirinya langsung tanpa menunggu. Shortcut tersedia lewat keypad fisik saat hardware mode aktif, bukan perintah Serial.
+
+Tes: `g++ -std=c++11 -Wall -Wextra -Werror -I include test/demo_reset_test.cpp -o test/demo_reset_test.exe`, lalu jalankan exe. Mencakup tiga tekanan, urutan terputus, timeout, kondisi tidak locked, reset penghitung/deadline, dan millis wrap.
+
+## Inisialisasi ulang LCD melalui Serial
+
+Perintah `lcd reset` di Serial Monitor 115200 baud, diakhiri newline, tersedia pada kedua mode. Perintah hanya menginisialisasi I2C D2/D1 dan LCD alamat 0x27, membersihkan layar dan menampilkan ChillPod / LCD restarted. Tidak memanggil setup relay, tidak membuka kunci, dan tidak menyalakan pendingin. Jika LCD tidak merespons alamat 0x27, Serial melaporkan LCD not detected; periksa daya dan jalur I2C. Di simulasi tampilan tersebut menetap; pada hardware mode tampilan status normal kembali setelah pesan singkat. Ini reinitialisasi software, bukan pemutusan daya. Perlu Build dan Upload firmware baru sebelum perintah dapat dipakai. Kompilasi source kedua mode lulus; reset LCD fisik belum diuji.
+
+Serial Monitor sekarang memakai monitor_echo=yes, monitor_eol=LF, dan filter send_on_enter. Tutup monitor lama dengan Ctrl+C lalu buka ulang agar pengaturan berlaku; tidak perlu build/upload untuk perubahan monitor ini. Ketik lcd reset lalu Enter. Instruksi Ctrl+T lalu L sebelumnya keliru: shortcut tersebut tidak mengaktifkan filter send_on_enter. Echo menampilkan input yang diketik pada layar laptop, jadi jangan gunakan perintah pin dengan PIN sensitif ketika berbagi layar/log.
+
+## Sementara: tombol # reset LCD dalam simulasi
+
+`DEMO_LCD_RESET_KEY=1` sekarang mengaktifkan I2C/keypad fisik saja saat SIMULATION_MODE=1. Tekan-lepas # untuk memanggil restartLCD(), walaupun belum ada Wi-Fi/config/PIN. Relay dan pendingin tidak diinisialisasi oleh mode diagnostik ini. Tampilan ChillPod / LCD restarted menetap di LCD. Pesan boot: LCD demo: keypad 0x20 OK; press # to reset LCD. Bila keypad missing, cek suplai PCF8574/alamat/wiring lalu restart board setelah diperbaiki. LCD tetap perlu suplai 5V dari buck sesuai wiring, dengan VIN buck dilepas selama USB terpasang. Software tidak dapat mereset LCD yang belum diberi daya.
+
+Selama diagnostik simulasi ini aktif, tombol fisik selain # diabaikan dan # tidak mengirim PIN atau menghapus lockout. Simulasi PIN lewat Serial masih tersedia. Hardware mode normal tidak terpengaruh: # konfirmasi PIN dan ### reset lockout tetap seperti sebelumnya. Tambahkan `#define DEMO_LCD_RESET_KEY 0` di DeviceConfig.h untuk kembali ke simulasi tanpa keypad/I2C. Bagian mode simulasi di atas harus dibaca dengan pengecualian diagnostik LCD ini. Source kedua mode berhasil dikompilasi; perilaku fisik tombol/LCD belum diverifikasi. Build dan Upload ulang diperlukan.
+
+## Diagnosis koneksi lewat Serial
+
+Firmware menampilkan [BOOT] mode/storage/reset reason dan [STATUS] setiap 5 detik: wifi (kode WL_* ESP8266), time OK/WAIT, mqtt ONLINE/OFFLINE, storage dan config. Saat Wi-Fi tersambung, IP lokal dicetak. [MQTT] menunjukkan percobaan TLS, hasil login, subscribe atau kode error/CONNACK/TLS. [CONFIG] menunjukkan config berhasil disimpan tanpa mencetak hash/PIN/kredensial. Log ini tidak membuktikan izin publish aplikasi atau konfirmasi penerimaan BE; dashboard EMQX dan data BE tetap perlu diperiksa. Build/Upload terbaru diperlukan. Kompilasi source kedua mode lulus; koneksi board nyata masih menunggu hasil Serial pengguna.
+
+## Hotspot berulang status 1 / 7
+
+WiFiManager sekarang melakukan scan asinkron saat mulai dan retry setelah 30 detik tanpa koneksi. Nama hotspot yang dikonfigurasi dicetak dalam tanda kurung siku (password tidak dicetak). Hanya detail jaringan yang cocok yang dicetak: target FOUND, channel, RSSI dan jenis enkripsi. target NOT FOUND menunjukkan nama yang dicari belum terlihat dalam hasil scan, bukan diagnosis password salah. Firmware tetap mencoba join untuk mendukung SSID tersembunyi. Status dan reason callback membantu diagnosis; reason 8 dapat berasal dari disconnect yang sengaja dilakukan sebelum scan retry. Auto reconnect SDK dinonaktifkan agar tidak berlomba dengan scan; retry dikelola oleh firmware. Hotspot 2.4 GHz harus tetap aktif, memiliki slot client kosong dan nama cocok persis. Kompilasi source main serta WiFiManager lulus pada kedua mode; hasil koneksi fisik perlu dilihat melalui log setelah Build/Upload.
+
+## Percobaan TLS setelah Wi-Fi berhasil
+
+Receive buffer MQTT diturunkan menjadi 4096 byte untuk menghemat 4 KiB RAM bagi TLS. Konfigurasi satu box harus muat dalam paket MQTT <4096 byte termasuk topik/header; daftar PIN yang terlalu besar perlu dibahas dengan tim BE. Verifikasi CA tetap aktif dan receive buffer TLS tetap ukuran kompatibel bawaan, tidak diperkecil tanpa dukungan fragmentasi broker. Timeout handshake dinaikkan dari 5 menjadi 15 detik mengikuti kebutuhan ESP8266. Setelah gagal, transport.stop() membebaskan resource sebelum retry; log menampilkan heap dan largestBlock sebelum/sesudahnya. Ini mitigasi tekanan memori dan timeout, bukan bukti penyebab -3 atau jaminan koneksi broker berhasil. Kompilasi source kedua mode lulus; hasil koneksi masih perlu log dari board setelah Build/Upload.
+
+## MQTT ONLINE tetapi aplikasi Offline
+
+[STATUS] mqtt=ONLINE menunjukkan koneksi broker, bukan penerimaan BE. Firmware sekarang memeriksa overflow JsonDocument, keberhasilan reserve/serialize payload, dan hasil publish. JSON yang tidak lengkap tidak dikirim. [PUB] topic=status atau box/.../reading menampilkan SENT/FAILED, QoS, byte dan error; JSON allocation failed menampilkan heap/largestBlock. SENT berarti library berhasil mengirim (atau mendapat PUBACK untuk QoS1), bukan jaminan handler BE menerima dan menerapkan pesan. ACL Publish/Subscribe, kecocokan ID dan koneksi backend tetap perlu diperiksa. Config hasil deserialize dipindahkan ke config aktif dengan move agar tidak membuat salinan alokasi tambahan. Kompilasi kedua mode lulus; cek log fisik [PUB] berikutnya untuk membedakan masalah memori/pengiriman dengan BE/FE.
+
+## Pengaktifan hardware nyata — 3 Desember 2026
+
+Konfigurasi lokal `include/DeviceConfig.h` pada laptop ini telah diubah menjadi SIMULATION_MODE=0 dan HARDWARE_CONFIRMED=1. Nilai Wi-Fi/MQTT dipertahankan; COOLING_CONFIGURED tetap 0. File ini diabaikan Git; template contoh tetap default simulasi agar checkout baru tidak otomatis menggerakkan aktuator.
+
+Setelah Build dan Upload ulang, [BOOT] harus menunjukkan mode=hardware. LCD/keypad I2C diinisialisasi, sensor DHT22 D6, reed A0, serta HC-SR04 D8/D5 aktif. Masukkan PIN booking aktif dengan keypad, tekan # untuk konfirmasi; * membersihkan. ACCESS GRANTED mengaktifkan relay solenoid D7 LOW selama 5 detik, lalu timer mematikan relay. Status locked mencerminkan output kontrol, belum bukti posisi baut mekanis.
+
+Buka/tutup pintu dan dekatkan/jauhkan magnet menghasilkan door_opened/door_closed sesuai pembacaan A0 (di bawah 300 tutup, di atas 700 buka). Barang masuk/keluar dideteksi HC-SR04 dengan default <=15 cm masuk / >=18 cm keluar, tiga bacaan stabil. Nilai awal A0 di antara ambang tidak lagi menghentikan pembacaan sensor lain. Log [SENSOR] setiap 5 detik menunjukkan reed mentah, pintu, jarak dan object; UNKNOWN berarti sensor belum mendapat bacaan valid. Echo gagal tidak otomatis dianggap box kosong; status terakhir dipertahankan dan fresh=0 menunjukkan data jarak tidak segar.
+
+Perintah Serial pin/door/object simulasi tidak berlaku di mode hardware; gunakan alat fisik. Shortcut # untuk reset LCD hanya untuk simulasi: di hardware # adalah konfirmasi PIN. Perintah Serial lcd reset tetap tersedia. ### selama lockout tetap menghapus lockout demo, tanpa membuka solenoid. Mode hardware ini tidak mengaktifkan pendingin sebelum parameter diputuskan.
+
+Langkah tes setelah upload: pastikan log mode=hardware, keypad/LCD OK, config=YES dan enabled=1; ketik PIN booking aktif; cek ACCESS GRANTED dan kunci membuka 5 detik. Lalu buka/tutup pintu dan masukkan/keluarkan barang, cocokkan [SENSOR], [PUB], serta status aplikasi. Pastikan objek berada dalam area ukur sensor dan jangan menutupi transduser terlalu dekat (<2 cm). Kalibrasi ambang terhadap box nyata. Beri daya komponen sesuai wiring; selama USB tersambung jumper VIN buck tetap dilepas. Source main dan WiFiManager kedua mode berhasil dikompilasi, tetapi perlu Build penuh dan Upload oleh pengguna; belum ada validasi gerak solenoid atau sensor fisik dari pengerjaan ini. Investigasi status Offline di BE/FE tetap perlu hasil [PUB], tidak dianggap otomatis selesai oleh pengaktifan mode hardware.
+
+## Diagnosis hotspot yang menghilang
+
+Setiap scan sekarang menampilkan [SCAN] name, panjang nama, channel dan RSSI untuk jaringan yang terlihat oleh ESP8266. Nama jaringan sekitar bukan password, tetapi boleh disamarkan saat membagikan log. Jika SSID target ditemukan lebih dari sekali, firmware memilih hasil terkuat dan menghubungkan dengan channel/BSSID dari scan tersebut; MAC tidak di-hardcode, dipilih ulang pada retry. Jika tidak ditemukan, koneksi normal tetap dicoba agar hidden SSID masih dapat bergabung. Ini tidak memberi kemampuan 5 GHz pada ESP8266 dan bukan jaminan hotspot tersedia. Kompilasi source main/WiFiManager kedua mode lulus; perlu Build/Upload dan log fisik untuk menentukan penyebab jaringan tidak terlihat.
+
+## Tes pembanding Wi-Fi saja
+
+Screenshot hotspot 3 Desember sudah menunjukkan Vin, 2.4 GHz, power saving OFF; kredensial lokal cocok. Karena masalah muncul saat mode hardware, konfigurasi lokal sementara WIFI_DIAGNOSTIC_ONLY=1 untuk mengisolasi aktivitas sensor/I2C dari scan dan join. Ini hipotesis uji, bukan penetapan sebab. Mode ini menahan relay/LED OFF, tidak melakukan polling sensor, keypad, Serial command, atau koneksi MQTT. Config/journal tidak dihapus. Hotspot/kredensial tetap. Boot menampilkan [WIFI-ONLY]; tunggu scan lalu kirim hasil. Box di BE akan tetap Offline selama tes karena mode ini sengaja tidak publish heartbeat. Setelah uji, set WIFI_DIAGNOSTIC_ONLY=0 dan Build/Upload untuk kembali ke hardware normal. Tetap ikuti wiring daya dan jangan mengubah kabel saat diberi daya. Source tes wifi-only serta dua mode normal diperiksa melalui test/compile_modes.py; belum ada upload otomatis.
+
+## Kembali ke hardware setelah tes Wi-Fi saja
+
+Tes fisik pengguna membuktikan wifi-only dapat scan Vin dan bergabung. Ini mengarah pada aktivitas hardware sebagai faktor yang perlu diisolasi, belum membuktikan DHT atau HC-SR04 sebagai penyebab tunggal. WIFI_DIAGNOSTIC_ONLY lokal sudah dikembalikan ke 0. Saat scan aktif dan selama maksimum 10 detik fase join, firmware menunda polling DHT/sonar, keypad dan refresh LCD. Reed analog tetap dipolling. Setelah Wi-Fi terhubung, semuanya kembali berjalan normal. Jika hotspot tetap gagal, kontrol lokal kembali dipolling setelah jendela join, lalu dijeda pada scan/retry berikutnya. Timer solenoid tetap terpisah dari polling; pendingin berhenti bila reading barang tidak segar. Jeda ini dapat melewatkan input/perubahan hardware yang sangat singkat saat reconnect; jangan menganggap offline events lengkap untuk setiap transient. Ini mitigasi untuk pengujian hardware, bukan klaim masalah Wi-Fi telah selesai.
+
+Hardware mode sekarang mendukung tekan-lepas # tiga kali (maksimal 2 detik antar-tekan) untuk reinitialisasi LCD. Satu # tetap konfirmasi PIN. Saat lockout, urutan yang sama sekaligus menghapus lockout demo. Ini tidak membuka solenoid langsung. Default DEMO_LCD_TRIPLE_RESET=1; set 0 di DeviceConfig.h untuk menonaktifkan shortcut LCD. Pada simulasi diagnostik LCD yang lama, satu # tetap reset LCD seperti sebelumnya. Update firmware butuh Build/Upload. Pemeriksaan kompilasi tiga mode dan tes logika urutan/reset lockout lulus; tes Wi-Fi dengan hardware setelah penjadwalan ini masih perlu dilakukan pada board.
+
+## Koreksi ADC reed yang terlalu sering
+
+Ditemukan bahwa Sensors.tick sebelumnya tetap memanggil analogRead(A0) setiap loop (~1 ms), termasuk saat DHT/sonar dijeda. ESP8266 Core memperingatkan analogRead terlalu sering dapat mengganggu Wi-Fi: https://arduino-esp8266.readthedocs.io/en/stable/reference.html#analog-input . Reed sekarang dipolling setiap 100 ms dan ADC dijeda selama scan/join. Dengan debounce 50 ms dan interval sampel ini, perubahan pintu umumnya dikonfirmasi pada sampel berikutnya (~100–200 ms). Ini memperbaiki bug nyata di penjadwalan, tetapi koneksi fisik setelah patch masih perlu diuji. Pernyataan sebelumnya bahwa reed selalu tetap dipolling saat fase radio kini digantikan koreksi ini.
+
+Tes regresi mengeksekusi Sensors.h aktual memakai stub Arduino/DHT (bukan mengukur hardware): g++ -std=c++11 -Wall -Wextra -Werror -I test/sensor_stubs -I include test/sensor_timing_test.cpp -o test/sensor_timing_test.exe . Jalankan exe. Memverifikasi batas jumlah analogRead, buka/tutup, nol pembacaan saat scan, dan resume tanpa burst. Tes lulus, dan pemeriksaan kompilasi tiga mode juga lulus. Hanya folder IOT diubah; kredensial/hotspot tidak diubah.
+
+## Event kehabisan RAM dan aktivasi pendingin 20/22°C
+
+Log overflow=1, heap sekitar 2 KiB dan largestBlock <1 KiB menunjukkan salinan JSON event tidak dapat dialokasikan. flushEvents sekarang menserialisasi view const dari event dalam journal langsung, tanpa JsonDocument salinan. Buffer serialisasi outbound tetap 768 byte (payload maksimum 767 byte), jadi tidak perlu alokasi String untuk payload. Dokumen JSON di main menggunakan pool 32 slot (256 byte pada ESP8266) dibanding 128 slot/1024 byte, agar kebutuhan blok kontigu lebih kecil. Inbox melepaskan kapasitas String payload setelah parsing. Event tetap di antrean sampai publish QoS1 berhasil; jangan hapus journal untuk mengatasi antrean. Penghematan ini bukan jaminan RAM cukup untuk config/journal tanpa batas.
+
+Tes `test/json_event_test.cpp` memakai ArduinoJson aktual: alokasi baru sengaja ditolak, salinan event gagal seperti bug lama, tetapi serialisasi view event ke buffer tetap berhasil dan event tidak dihapus. Compile dengan g++ -std=c++11 -Wall -Wextra -Werror -I .pio/libdeps/nodemcuv2/ArduinoJson/src test/json_event_test.cpp -o test/json_event_test.exe, lalu jalankan exe. Tes lulus. Source tiga mode juga berhasil dikompilasi; cek heap/[PUB] pada alat setelah upload untuk membuktikan perbaikan saat TLS aktif.
+
+Konfigurasi lokal sekarang COOLING_CONFIGURED=1, COOL_TARGET_C=20.0f dan COOL_HYSTERESIS_C=2.0f, sesuai permintaan: mulai ON pada suhu >=22°C, tetap ON antara 20–22°C bila sebelumnya ON, lalu OFF pada suhu <=20°C. Bila sebelumnya OFF, tetap OFF antara 20–22°C. Template contoh tetap disabled. Tambahan batas lokal sementara: minimum 5°C dan maksimum ON kontinu 960000 ms/16 menit, mengacu durasi tes demo. Batas minimum/durasi bukan nilai produksi terkalibrasi dan dapat disesuaikan setelah hasil tes; cutoff mengunci OFF sampai reboot. Sensor gagal mematikan pendingin.
+
+Pendingin baru diizinkan bila config BE cooling=true (booking Cooling aktif), barang terdeteksi dengan data segar, pintu tertutup, waktu valid, storage sehat dan tidak disuppress. D0 mengendalikan Peltier dan fan bersamaan; tidak ada sensor putaran fan. Suhu diukur DHT22, bukan disimulasikan pada hardware mode. Tidak ada pengaktifan paksa melalui tombol A/B/C. Uji dengan heatsink/fan dan rangkaian daya siap; monitor suhu serta putaran fan selama tes. Build dan Upload firmware baru diperlukan. Mode hardware tetap aktif; kredensial tidak diubah.
+
+## Penyesuaian handshake TLS, PIN terlihat, dan backspace
+
+Wi-Fi tersambung/time OK tetapi MQTT error -3 berarti koneksi transport/TLS belum berhasil; tidak sama dengan penolakan password/ACL. Memori sebelum handshake yang turun dibanding percobaan sukses adalah kandidat penyebab, bukan diagnosis pasti. Firmware sekarang melepaskan journal dari RAM saja selama handshake bila storage sehat dan file journal tersedia. Seluruh mutasi journal disimpan sebelum batas loop tersebut. Sesudah handshake berhasil/gagal, file dimuat kembali sebelum pemrosesan aplikasi dilanjutkan. Tidak ada polling keypad/sensor selama pemanggilan handshake sinkron. Jika restore gagal, akses dinonaktifkan dan output direset OFF. Tidak ada format/hapus file. Config tetap di RAM. Ini membantu peak RAM handshake, tetapi RAM steady-state saat TLS aktif tetap harus dipantau dan ukuran antrean/config tetap terbatas.
+
+Tes host JSON mencakup pemulihan event, used PIN, lockout, dan cache command dari snapshot setelah clear RAM. Tes lulus; ini bukan tes pemadaman daya/LittleFS di board. Pemeriksaan source tiga mode lulus. [BOOT] reset info kini dicetak untuk membantu mendiagnosis reset Exception yang muncul pada log pengguna; penyebab exception sebelumnya belum diketahui. Kirim log reset lengkap jika berulang.
+
+Sesuai permintaan demo, LCD sekarang memperlihatkan karakter PIN yang diketik. `*` menghapus satu karakter terakhir (backspace), tidak menghapus seluruh input; saat kosong tidak melakukan apa-apa. # tetap konfirmasi dan ### tetap reset LCD/lockout demo seperti sebelumnya. Mengubah tampilan PIN tidak mengubah validasi, hash, masa berlaku, atau izin membuka solenoid. Perubahan ini menggantikan penjelasan lama tentang PIN disamarkan dan * clear-all. PIN tidak dicetak oleh log firmware, namun terlihat bagi orang yang melihat LCD. Build/Upload diperlukan; uji koneksi fisik dan UI menunggu hasil perangkat.
+
+## Pendingin tidak menyala walau barang/pintu/suhu sesuai
+
+Log [COOL] pada hardware mode menampilkan configured (parameter lokal diaktifkan), config (izin cooling BE), suppressed (cooler_off/reset lokal), cutoff (minimum/durasi latch), suhu DHT saat ini, output yang diminta, dan level GPIO D0. D0 LOW adalah perintah ON untuk wiring aktif-LOW; tidak membuktikan kontak relay atau fan berputar. Pada kondisi suhu >=22, barang PRESENT fresh, pintu CLOSED, waktu/storage sehat, configured=1 dan config=1, output tetap OFF jika suppression/cutoff aktif atau parameter tidak valid. Jangan menyimpulkan masalah wiring sebelum flags ini diperiksa. BE memberi cooling=false untuk booking bukan Cooling, belum mulai/sudah habis, cooler_suppressed=true atau status di luar booked/in_use/delivered. Log ini menambah observabilitas saja, tidak mengubah aturan pendingin. Kompilasi source tiga mode lulus; perlu Build/Upload lalu log fisik.
+
+## Demo fan + Peltier 5 detik: ***
+
+Pada hardware mode, tekan-lepas * tiga kali, maksimal 2 detik antar-tekanan. Satu/dua * tetap backspace; tekanan ketiga membuang sisa input PIN dan meminta tes. Lampu kuning, relay fan dan Peltier di D0 aktif LOW bersama selama 5000 ms, kemudian timer Ticker mengembalikan D0 HIGH. Menahan satu tombol bukan tiga tekanan. Menekan *** lagi ketika tes masih berjalan tidak memperpanjang timer.
+
+Tes ini sengaja bypass booking, keberadaan barang, pintu dan termostat 20/22 sebagai override demo yang diminta pengguna. Storage harus sehat, hardware mode aktif, dan cutoff yang sudah terkunci tidak boleh aktif. LCD menampilkan COOL TEST 5s lalu COOL TEST OFF. COOL TEST DENIED berarti mode tidak sesuai, cutoff aktif, atau tes masih berjalan. Perintah remote COOLER_OFF/reset dapat menghentikan tes lebih awal. Tidak ada PIN/admin authentication untuk shortcut demo ini; set DEMO_COOLING_TEST=0 di DeviceConfig.h untuk menonaktifkannya.
+
+Sebelum mulai tes, suppression disimpan di journal agar kontrol otomatis booking tidak langsung menyalakan pendingin lagi setelah timer selesai. Suppression dilepas ketika barang dikeluarkan atau flag cooling berubah melalui config. Shortcut tetap dapat dipakai lagi untuk tes 5 detik berikutnya. Tidak mengubah booking/cooler_suppressed di database BE, hanya kontrol lokal. Gunakan fan/heatsink dan daya sesuai wiring; timer software bukan sensor putaran fan. Perubahan hanya IOT. Tes urutan tombol */# dan kompilasi tiga mode lulus; durasi/relay fisik belum diverifikasi oleh pengerjaan ini. Build/Upload ulang diperlukan.
+
+## Firmware 0.4.1: MQTT tertahan sesudah TLS
+
+Log pengguna menunjukkan handshake berhasil, tetapi guard menunda pembuatan MQTT. Log lama belum menunjukkan apakah heap total atau fragmentasi yang gagal, jadi penyebab batas spesifik belum dapat dipastikan. Firmware kini mencetak `[TLS] connected; heap=... largestBlock=...` sebelum pemeriksaan MQTT.
+
+Guard MQTT mempertahankan heap minimum 10000 byte, tetapi batas blok kontigu dikoreksi dari 6000 menjadi 4352 byte: alokasi terbesarnya receive 4096 + terminator, sedangkan transmit 896 dialokasikan terpisah. Ini menggantikan angka 6000 pada bagian versi sebelumnya. Tes mencakup blok 5000 yang sekarang diizinkan serta blok 4096 yang tetap ditolak.
+
+Sebelum koneksi TLS pertama per boot, firmware melakukan probe MFLN 4096 memakai API ESP8266 Core. Hanya jika broker mengiklankan dukungan, buffer receive diatur 4096 dibanding 16384: pengurangan kapasitas buffer 12288 byte. Jika probe gagal/tidak didukung, receive tetap 16384 dan guard tetap aktif. Ukuran transmit TLS tetap 512. Probe bukan autentikasi: koneksi sesungguhnya tetap memvalidasi sertifikat CA dan hostname. Dukungan broker ini belum dibuktikan pada perangkat; log MFLN akan memperlihatkan hasilnya. Tidak ada pengurangan batas payload config MQTT.
+
+Setelah Upload, cek boot firmware=0.4.1, hasil MFLN, heap/largestBlock setelah TLS, login dan subscriptions. Jika masih deferred, kirim baris-baris itu; jangan turunkan guard atau hapus journal. Perubahan ini belum membuktikan kestabilan fisik atau menyelesaikan perbedaan kontrol fan/Peltier dengan demo Diaz. Tidak ada perubahan wiring atau file di luar IOT.
+
+## Restart RAM lewat keypad: 123#
+
+Pada mode hardware, tekan-lepas 1, 2, 3, lalu #. Ini shortcut demo untuk restart seluruh ESP8266: output solenoid dan pendingin dimatikan terlebih dahulu, kemudian ESP.restart dipanggil. RAM volatile diinisialisasi ulang saat boot; ini bukan factory reset atau penghapusan LittleFS. Wi-Fi/MQTT config, journal event, PIN terpakai dan lockout yang tersimpan tetap dipertahankan. Koneksi MQTT akan terputus sementara lalu firmware mencoba terhubung kembali. Pendingin dapat menyala lagi setelah boot bila semua syarat otomatis terpenuhi. Cutoff pendingin yang hanya tersimpan di RAM juga kembali ke kondisi awal setelah reboot.
+
+Shortcut dipindai meski PIN biasa sedang disabled, waktu belum sinkron, MQTT offline, atau lockout aktif. Polling keypad tetap dijeda saat scan/join Wi-Fi dan handshake sinkron; jika tidak merespons, tunggu fase itu selesai lalu ulangi. Bila MCU benar-benar hang, shortcut software tidak dapat diproses: gunakan tombol reset fisik. Restart tidak menghilangkan penyebab kebutuhan RAM berlebih, sehingga kondisi deferred bisa kembali.
+
+123 adalah kode yang dicadangkan untuk restart, tidak divalidasi sebagai PIN booking dan tidak membuka solenoid. Tidak ada autentikasi admin untuk shortcut demo ini. Urutan harus berupa seluruh input 123; 9123# tidak memicu restart. * tetap backspace dan input kedaluwarsa setelah 30 detik tanpa tekanan. Setiap tombol harus dilepas sebelum tekanan berikutnya. Log keberhasilan: `[RESTART] keypad 123#; outputs OFF; restarting ESP`, diikuti log BOOT. Tes host test/restart_keys_test.cpp mencakup urutan tepat, prefix tambahan, backspace, timeout dan pembatalan saat error input. Build/Upload sekali diperlukan untuk menambahkan fitur; restart selanjutnya cukup dari keypad. Pengujian keypad/restart fisik menunggu perangkat.
