@@ -56,7 +56,12 @@ ConfigStore::ApplyResult ConfigStore::apply(const char* payload) {
     JsonDocument doc;
     if (deserializeJson(doc, payload) || !readSnapshot(doc, *incoming)) return ApplyResult::Invalid;
   }  // dokumen JSON dibebaskan sebelum menulis flash
-  if (incoming->revision <= active_.revision) return ApplyResult::Ignored;  // config lama / sama
+  if (incoming->revision <= active_.revision) {  // config lama / sama (mis. retained saat reconnect)
+    Serial.printf_P(PSTR("[CONFIG] diabaikan: revisi %lu <= tersimpan %lu (detik)\n"),
+                    static_cast<unsigned long>(incoming->revision / 1000),
+                    static_cast<unsigned long>(active_.revision / 1000));
+    return ApplyResult::Ignored;
+  }
   if (!Storage::writeAtomic(CONFIG_PATH, payload, strlen(payload))) return ApplyResult::StorageError;
   active_ = *incoming;
   return ApplyResult::Applied;

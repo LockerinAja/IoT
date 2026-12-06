@@ -23,6 +23,9 @@ class Cooler {
   // Lepas cutoff yang terkunci.
   void clearCutoff() { policy_.clearCutoff(); }
 
+  // Mulai siklus baru: nyala bila diizinkan dan suhu masih di atas batas OFF.
+  void startCycle() { policy_.startCycle(); }
+
   bool isOn() const { return relay_.isOn(); }
   CutoffReason cutoff() const { return policy_.cutoff(); }
 

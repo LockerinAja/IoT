@@ -1,6 +1,8 @@
 #pragma once
 // Termostat pendingin dengan histeresis dan cutoff pengaman. Murni logika (bisa dites di laptop).
 //  - ON  bila suhu >= onC, OFF bila suhu <= offC.
+//  - startCycle(): permintaan baru (config BE OFF -> ON) langsung menyalakan bila suhu > offC,
+//                  tanpa menunggu suhu naik lagi ke onC.
 //  - Cutoff too_cold     : suhu <= minC.
 //  - Cutoff run_too_long : selama menyala dan suhu masih di atas onC, suhu tidak turun
 //                          minimal minDropC dalam satu jendela waktu (pendingin tidak efektif).
@@ -30,12 +32,13 @@ class CoolingPolicy {
     }
     if (temperatureC <= settings_.minC) return trip(CutoffReason::TooCold);
 
-    if (!on_ && temperatureC >= settings_.onC) {
+    if (!on_ && (temperatureC >= settings_.onC || (startRequested_ && temperatureC > settings_.offC))) {
       on_ = true;
       startWindow(nowMs, temperatureC);
     } else if (on_ && temperatureC <= settings_.offC) {
       on_ = false;
     }
+    startRequested_ = false;  // permintaan hanya berlaku sekali, setelah itu termostat biasa
 
     if (on_ && nowMs - windowStartMs_ >= settings_.windowMs) {
       const bool noProgress = windowStartC_ - temperatureC < settings_.minDropC;
@@ -48,8 +51,14 @@ class CoolingPolicy {
   // Lepas cutoff (dipanggil saat booking/config berubah, barang diambil, atau reset).
   void clearCutoff() { cutoff_ = CutoffReason::None; }
 
-  // Matikan output tanpa mengubah status cutoff.
-  void stop() { on_ = false; }
+  // Minta siklus baru: nyala di update berikutnya bila diizinkan dan suhu masih di atas offC.
+  void startCycle() { startRequested_ = true; }
+
+  // Matikan output dan batalkan permintaan siklus, tanpa mengubah status cutoff.
+  void stop() {
+    on_ = false;
+    startRequested_ = false;
+  }
 
   bool isOn() const { return on_; }
   CutoffReason cutoff() const { return cutoff_; }
@@ -70,6 +79,7 @@ class CoolingPolicy {
 
   CoolingSettings settings_;
   bool on_ = false;
+  bool startRequested_ = false;
   CutoffReason cutoff_ = CutoffReason::None;
   uint32_t windowStartMs_ = 0;
   float windowStartC_ = NAN;

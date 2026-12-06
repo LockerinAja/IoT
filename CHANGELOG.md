@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 5 Desember 2026
+
+- Perbaikan: config `cooling` OFF lalu ON lagi tidak menyalakan cooler bila suhu di antara 15 dan 20 °C
+  (tertahan histeresis termostat). Sekarang perubahan `false`→`true` memulai siklus baru: cooler nyala sampai
+  ≤ 15 °C, lalu termostat 20/15 berjalan biasa.
+- Log `[CONFIG] diabaikan` saat config datang dengan revisi yang tidak lebih baru.
+
 ## 1.0.1 — 5 Desember 2026
 
 - Pendingin hanya dikendalikan flag `cooling` di config BE: `false` mematikan cooler seketika, `true` mengizinkan.

@@ -25,7 +25,8 @@ void BoxController::reset() {
 void BoxController::applyCoolingConfig(bool cooling, bool changed) {
   if (!changed) return;
   cooler_.clearCutoff();  // flag berubah = permintaan baru dari BE: lepas cutoff pengaman
-  if (!cooling) cooler_.stop();  // OFF: langsung mati, tidak menunggu loop berikutnya
+  if (cooling) cooler_.startCycle();  // ON: langsung dingin sampai batas OFF, tidak menunggu suhu >= batas ON
+  else cooler_.stop();                // OFF: langsung mati, tidak menunggu loop berikutnya
   Serial.printf_P(PSTR("[COOL] config BE: cooling %s\n"), cooling ? "ON" : "OFF");
 }
 

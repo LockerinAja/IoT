@@ -180,6 +180,34 @@ static void testCoolingPolicy() {
   plateau.update(600000, true, 16.5f);
   CHECK(plateau.update(1200000, true, 16.4f) == CutoffReason::None && plateau.isOn());
 
+  // Config ON -> OFF -> ON saat suhu 19 C (di antara 15 dan 20): harus langsung nyala lagi.
+  CoolingPolicy toggled(settings);
+  toggled.update(0, true, 26.0f);
+  toggled.update(300000, true, 19.0f);
+  toggled.stop();  // config OFF
+  CHECK(!toggled.isOn());
+  toggled.startCycle();  // config ON
+  toggled.update(310000, true, 19.2f);
+  CHECK(toggled.isOn());
+  toggled.update(320000, true, 15.0f);
+  CHECK(!toggled.isOn());  // sampai batas OFF
+  toggled.update(330000, true, 18.0f);
+  CHECK(!toggled.isOn());  // setelah itu termostat biasa (tunggu >= 20)
+
+  // Permintaan siklus saat pintu terbuka: ditahan sampai diizinkan.
+  CoolingPolicy waiting(settings);
+  waiting.startCycle();
+  waiting.update(0, false, 18.0f);
+  CHECK(!waiting.isOn());
+  waiting.update(1000, true, 18.0f);
+  CHECK(waiting.isOn());
+
+  // Permintaan siklus saat suhu sudah <= 15: tidak nyala.
+  CoolingPolicy alreadyCold(settings);
+  alreadyCold.startCycle();
+  alreadyCold.update(0, true, 14.0f);
+  CHECK(!alreadyCold.isOn());
+
   // Terlalu dingin.
   CoolingPolicy cold(settings);
   CHECK(cold.update(0, true, 5.0f) == CutoffReason::TooCold && !cold.isOn());

@@ -22,7 +22,8 @@ class BoxController {
   void reset();
 
   // Terapkan flag cooling dari config BE (satu-satunya saklar cooler dari aplikasi).
-  // OFF -> cooler dimatikan sekarang. ON -> cooler boleh jalan (tetap lewat termostat & syarat barang/pintu).
+  // OFF -> cooler dimatikan sekarang.
+  // ON  -> siklus baru: nyala sampai suhu <= batas OFF (bila ada barang & pintu tertutup), lalu termostat biasa.
   // Bila flag berubah, cutoff pengaman dilepas.
   void applyCoolingConfig(bool cooling, bool changed);
 

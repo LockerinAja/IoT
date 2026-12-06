@@ -6,7 +6,7 @@
 namespace AppConfig {
 
 // ---------- Versi ----------
-constexpr const char* FIRMWARE_VERSION = "1.0.1";
+constexpr const char* FIRMWARE_VERSION = "1.0.2";
 
 // ---------- Pin NodeMCU (nomor GPIO, bukan label D) ----------
 constexpr uint8_t PIN_LOCK_RELAY   = 13;  // D7 -> relay IN3 -> solenoid
@@ -43,8 +43,8 @@ constexpr int      REED_OPEN_ABOVE    = 700;   // A0 > ini = pintu terbuka
 constexpr uint32_t UNLOCK_DURATION_MS = 5000;  // sesuai kontrak: buka ±5 detik
 
 // ---------- Pendingin ----------
-constexpr float    COOLER_ON_C            = 20.0f; // nyala bila suhu >= ini
-constexpr float    COOLER_OFF_C           = 15.0f; // mati bila suhu <= ini
+constexpr float    COOLER_ON_C            = 18.0f; // nyala bila suhu >= ini
+constexpr float    COOLER_OFF_C           = 13.0f; // mati bila suhu <= ini
 constexpr float    COOLER_MIN_C           = 5.0f;  // cutoff too_cold
 constexpr uint32_t COOLER_CHECK_WINDOW_MS = 10UL * 60UL * 1000UL; // cutoff run_too_long bila dalam 10 menit
 constexpr float    COOLER_MIN_DROP_C      = 1.0f;  //   suhu turun < 1 C (dan masih di atas COOLER_ON_C)
